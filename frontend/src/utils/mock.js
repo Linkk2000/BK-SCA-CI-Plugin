@@ -32,6 +32,7 @@ export const mockProjectList = async (keyword = '') => {
         {
             projectId: "1985532746920452098",
             projectName: "ITPS",
+            description: "支付业务示例",
             departmentName: "默认部门",
             createUserName: "xmirror",
             nickname: "xmirror",
@@ -90,7 +91,7 @@ export const mockProjectList = async (keyword = '') => {
     let filtered = projects
     if (keyword) {
         filtered = projects.filter(p => 
-            p.projectName.toLowerCase().includes(keyword.toLowerCase())
+            [p.projectName, p.description || ''].some(text => text.toLowerCase().includes(keyword.toLowerCase()))
         )
     }
     
@@ -136,6 +137,7 @@ export const mockAppList = async (projectId, keyword = '') => {
                 taskId: "1985632338258268162",
                 status: 4,
                 appName: "Gitlab-Pull-Test",
+                version: "main",
                 superCount: 0,
                 highCount: 0,
                 middleCount: 0,
@@ -248,9 +250,18 @@ export const mockAppList = async (projectId, keyword = '') => {
     }
 }
 
+function paginate(records, pageNum = 1, pageSize = 20) {
+    const start = (pageNum - 1) * pageSize
+    return {
+        code: 0,
+        data: { records: records.slice(start, start + pageSize), total: records.length,
+            current: pageNum, size: pageSize, pages: Math.ceil(records.length / pageSize) }
+    }
+}
+
 // 统一的 Mock Ajax 方法
 export const mockAjax = async (config) => {
-    const { url, method = 'GET' } = config
+    const { url, method = 'GET', data = {} } = config
     
     console.log('[Mock API] Call:', { url, method })
     
@@ -260,6 +271,19 @@ export const mockAjax = async (config) => {
         const pathname = urlObj.pathname
         const searchParams = urlObj.searchParams
         
+        if (pathname.endsWith('/sca/api-v1/project/list')) {
+            const projects = await mockProjectList(data.nameOrDescription)
+            const rows = projects.data.records.map(p => ({ id: p.projectId, name: p.projectName }))
+            return paginate(rows, data.pageNum, data.pageSize)
+        }
+        if (pathname.endsWith('/sca/api-v1/git/list')) {
+            const pages = await Promise.all((data.projectIdList || []).map(id => mockAppList(id, data.words)))
+            const rows = [].concat(...pages.map(page => page.data.records)).map(app => ({
+                applicationId: app.appId, applicationName: app.appName, version: app.version
+            }))
+            return paginate(rows, data.pageNum, data.pageSize)
+        }
+
         // 测试连接接口
         if (pathname.includes('/token/connect')) {
             const token = searchParams.get('token')

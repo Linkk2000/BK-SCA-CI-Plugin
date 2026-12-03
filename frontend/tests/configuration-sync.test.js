@@ -26,7 +26,7 @@ const source = fs.readFileSync(componentPath, 'utf8')
 const script = source.match(/<script>([\s\S]*?)<\/script>/)[1]
 const sandbox = {
     module: { exports: {} }, require: createRequire(componentPath),
-    atomMixin: sdkSandbox.module.exports, mockAjax() {}, taskData,
+    atomMixin: sdkSandbox.module.exports, mockAjax() {}, ScaSearchSelect: {}, taskData,
     window: browser, console: quietConsole, setTimeout, clearTimeout
 }
 vm.runInNewContext(script.replace(/^.*import .*$/mg, '').replace('export default {', 'module.exports = {'), sandbox)
@@ -40,7 +40,6 @@ async function mount(values = {}, disabled = false) {
     const instance = new Vue({
         ...component,
         propsData: { atomPropsValue: values, atomPropsModel: taskData.input, atomPropsDisabled: disabled },
-        methods: { ...component.methods, fetchProjectList() {}, fetchAppList() {} },
         render(h) {
             return h('div', this.configurationInvalid ? [h('p', { attrs: { role: 'alert' } }, '配置不完整')] : [])
         }

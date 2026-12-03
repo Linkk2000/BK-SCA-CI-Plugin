@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>项目和应用跨页搜索回归</title>
+<p>构建前端后，用 HTTP 打开本页。使用 localhost.（含末尾的点）进入生产 iframe 模式。</p>
+<pre id="result">运行中…</pre>
+<div id="host"></div>
+<script>
+(async function () {
+    const result = document.getElementById('result')
+    const calls = [], checks = [], saved = [], observations = {}
+    let frame, doc, holdKeyword, releaseRequest, failNextPage = false
+    const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
+    async function until(check, message) {
+        for (let i = 0; i < 250; i++) {
+            const value = check()
+            if (value) return value
+            await sleep(20)
+        }
+        throw Error(message)
+    }
+    function assert(value, message) { if (!value) throw Error(message) }
+    function number(i) { return String(i + 1).padStart(2, '0') }
+    function fixture(body, isProject) {
+        const projectId = isProject ? null : body.projectIdList[0]
+        const keyword = isProject ? body.nameOrDescription : body.words
+        const rows = Array.from({ length: 45 }, (_, i) => {
+            const n = number(i)
+            return isProject ? { id: 'p' + n, name: '测试项目-' + n, description: n === '37' ? '目录外别名' : '' }
+                : { applicationId: projectId + '-a' + n, applicationName: '测试应用-' + (n === '36' ? '37' : n),
+                    version: n === '37' ? projectId + '-release' : 'main' }
+        }).filter(row => !keyword || (isProject ? row.name + row.description : row.applicationName).includes(keyword))
+        const start = (body.pageNum - 1) * body.pageSize
+        return { code: 0, data: { records: rows.slice(start, start + body.pageSize),
+            pages: Math.ceil(rows.length / body.pageSize), total: rows.length, size: body.pageSize, current: body.pageNum } }
+    }
+    function installFixture(w) {
+        w.XMLHttpRequest = class {
+            open(method, url) { this.path = new URL(url).pathname; this.method = method }
+            setRequestHeader() {}
+            getAllResponseHeaders() { return 'content-type: application/json' }
+            send(raw) {
+                const body = JSON.parse(raw), isProject = this.path === '/sca/api-v1/project/list'
+                assert(this.method === 'POST' && (isProject || this.path === '/sca/api-v1/git/list'), '意外的接口请求')
+                const keyword = body.nameOrDescription || body.words || ''
+                const request = { path: this.path, body, keyword }
+                calls.push(request)
+                let response = fixture(body, isProject)
+                if (failNextPage && body.pageNum === 2) { failNextPage = false; response = { code: 500, message: '模拟失败' } }
+                const deliver = () => {
+                    this.status = 200; this.readyState = 4; this.responseText = JSON.stringify(response)
+                    this.onreadystatechange(); request.delivered = true
+                }
+                if (holdKeyword && holdKeyword === keyword) { holdKeyword = ''; releaseRequest = deliver }
+                else setTimeout(deliver, 5)
+            }
+        }
+    }
+    window.addEventListener('message', e => {
+        if (frame && (!e.source || e.source === frame.contentWindow) && e.data && e.data.atomValue) saved.push({ ...e.data.atomValue })
+    })
+    async function mount(values, model, disabled = false) {
+        if (frame) frame.hidden = true
+        frame = document.createElement('iframe')
+        frame.title = '插件配置'; frame.style.cssText = 'width:95%;height:740px'
+        const loaded = new Promise(resolve => { frame.onload = resolve })
+        frame.src = '../dist/index.html'
+        document.getElementById('host').appendChild(frame)
+        await loaded
+        doc = frame.contentDocument
+        installFixture(frame.contentWindow)
+        frame.contentWindow.postMessage({ atomPropsValue: { ...values }, atomPropsModel: model, atomDisabled: disabled,
+            containerInfo: {}, currentUserInfo: {}, envConf: {} }, '*')
+        await until(() => doc.querySelectorAll('.bk-select-name').length === 2, '没有加载两个插件下拉框')
+    }
+    const trigger = index => doc.querySelectorAll('.bk-select-name')[index]
+    async function open(index) {
+        trigger(index).click()
+        return until(() => Array.from(doc.querySelectorAll('.bk-select-dropdown-content')).find(menu => {
+            const popup = menu.closest('.tippy-popper'); return popup && popup.style.visibility !== 'hidden'
+        }), '下拉框没有打开')
+    }
+    function input(menu, value) {
+        const el = menu.querySelector('.bk-select-search-input'); el.value = value
+        el.dispatchEvent(new frame.contentWindow.Event('input', { bubbles: true }))
+    }
+    const rows = menu => Array.from(menu.querySelectorAll('.bk-option')).filter(el => el.style.display !== 'none')
+    const labels = menu => rows(menu).map(row => row.textContent.trim())
+    const label = index => trigger(index).textContent.trim()
+    const button = menu => menu.querySelector('.page-action')
+    async function pages(menu, keyword, retry) {
+        const before = calls.length
+        input(menu, keyword)
+        await until(() => calls.slice(before).some(c => c.keyword === keyword && c.delivered) && rows(menu).length === 20, '关键词首页未返回')
+        if (retry) {
+            failNextPage = true; button(menu).click()
+            await until(() => button(menu)?.textContent === '重试', '翻页失败没有重试')
+            assert(rows(menu).length === 20, '翻页出错时丢失已有结果')
+        }
+        button(menu).click(); button(menu).click()
+        await until(() => rows(menu).length === 40, '第二页未追加')
+        button(menu).click()
+        await until(() => rows(menu).length === 45 && !button(menu), '末页数量或按钮不正确')
+        const actual = calls.slice(before).filter(c => c.keyword === keyword).map(c => c.body.pageNum)
+        assert(actual.join() === (retry ? '1,2,2,3' : '1,2,3'), '翻页重复或跳页 ' + actual)
+    }
+    try {
+        const model = (await (await fetch('../src/data/task.json')).json()).input
+        await mount({ server: 'https://sca-fixture.invalid', token: 'test-token' }, model)
+        let menu = await open(0)
+        await until(() => rows(menu).length === 20, '项目首页数量不正确')
+        input(menu, '目录外别名')
+        await until(() => labels(menu).join() === '测试项目-37', '没有按描述搜到第 37 个项目')
+        observations.projectDescriptionMatches = labels(menu)
+        checks.push('项目描述命中首屏外第 37 条')
+        await pages(menu, '测试项目', true)
+        checks.push('项目 20 / 40 / 45 条，失败后重试同页，连续点击只请求一次')
+        input(menu, '没有这条记录')
+        await until(() => rows(menu).length === 0 && menu.querySelector('.bk-select-empty')?.textContent.trim() === '无匹配数据', '无结果查询的空状态错误')
+        assert(!button(menu), '空结果仍显示翻页按钮')
+        holdKeyword = '07'; input(menu, '07')
+        await until(() => releaseRequest, '没有收到旧项目查询')
+        input(menu, '37'); await until(() => labels(menu).join() === '测试项目-37', '项目新查询未返回')
+        releaseRequest(); releaseRequest = null; await sleep(150)
+        assert(labels(menu).join() === '测试项目-37', '旧查询覆盖新查询')
+        input(menu, ''); await until(() => rows(menu).length === 20 && labels(menu)[0] === '测试项目-01', '清空搜索未恢复默认首页')
+        input(menu, '37'); await until(() => labels(menu).join() === '测试项目-37', '重搜项目失败')
+        rows(menu)[0].click(); await until(() => label(0) === '测试项目-37', '项目选择失败')
+        checks.push('快速改词采用最新结果，清空关键词恢复默认列表')
+        menu = await open(1); await until(() => rows(menu).length === 20, '应用首页数量不正确')
+        await pages(menu, '测试应用', false)
+        input(menu, '37'); await until(() => rows(menu).length === 2, '同名应用没有同时列出')
+        const release = rows(menu).find(el => el.textContent.includes('[p37-release]'))
+        assert(release, '未显示准确的应用分支'); release.click()
+        doc.querySelector('.save-btn').click()
+        const config = await until(() => saved.find(v => v.applicationId === 'p37-a37'), '宿主没收到选中的应用')
+        observations.saved = { projectId: config.projectId, projectName: config.projectName, applicationId: config.applicationId, applicationName: config.applicationName }
+        assert(config.projectId === 'p37' && config.projectName === '测试项目-37' && config.applicationName === '测试应用-37', '保存的配置错误')
+        assert(calls.filter(c => c.path.endsWith('git/list')).every(c => c.body.projectIdList.join() === 'p37'), '应用搜索的项目范围错误')
+        checks.push('应用跨页、同名分支选择和保存的 ID 与纯名称一致')
+        await mount(config, model)
+        await until(() => label(0) === '测试项目-37' && label(1).includes('[p37-release]'), '保存后重开的首屏外选项未正确回显')
+        observations.reopened = [label(0), label(1)]
+        checks.push('重开已保存的配置，仍显示第 37 个项目及应用的正确分支')
+        menu = await open(1); await until(() => rows(menu).length === 20, '重开后应用首页未返回')
+        holdKeyword = '04'; input(menu, '04'); await until(() => releaseRequest, '没有收到旧项目的应用请求')
+        trigger(1).click(); await sleep(160)
+        menu = await open(0); await until(() => labels(menu).includes('测试项目-02'), '没有可切换的项目')
+        rows(menu).find(el => el.textContent.trim() === '测试项目-02').click()
+        await until(() => label(0) === '测试项目-02' && !label(1), '切换项目后保留了旧应用')
+        menu = await open(1); input(menu, '37')
+        await until(() => labels(menu).some(text => text.includes('[p02-release]')), '新项目应用未返回')
+        releaseRequest(); releaseRequest = null; await sleep(150)
+        assert(rows(menu).length === 2 && labels(menu).some(text => text.includes('[p02-release]')), '旧项目的响应覆盖了新结果')
+        checks.push('切换项目后旧应用请求晚到也不会覆盖当前项目')
+        observations.afterProjectChange = labels(menu)
+        await mount({ ...config, projectName: '', applicationName: '' }, model, true)
+        await until(() => label(0) === '测试项目-37' && label(1).includes('[p37-release]'), '历史配置的 ID 未还原为可读的选项')
+        observations.idOnlyReadOnly = [label(0), label(1)]
+        checks.push('只读打开仅存 ID 的旧配置，两个首屏外选项均能回显')
+        window.searchEvidence = { checks, observations, calls }; result.textContent = 'PASS\n' + checks.join('\n')
+    } catch (error) { result.textContent = 'FAIL ' + error.message; window.searchEvidence = { checks, calls }; throw error }
+})()
+</script>
+</html>

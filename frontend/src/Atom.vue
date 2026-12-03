@@ -78,30 +78,22 @@
         </div>
 
         <!-- 第二部分：扫描任务信息 -->
-        <div class="form-section">
+        <div class="form-section" :key="connectionRevision">
             <h3 class="section-title">扫描任务信息</h3>
             
             <!-- 项目选择 -->
             <div class="form-group" :class="{ 'has-error': fieldErrors.projectName.show }">
                 <label class="form-label required">项目</label>
-                <bk-select 
-                    v-model="scaTask.projectId"
-                    :searchable="true"
-                    :loading="projectLoading"
+                <sca-search-select
+                    :value="scaTask.projectId"
+                    :saved-name="scaTask.projectName"
+                    :load-page="fetchProjectPage"
                     :disabled="atomPropsDisabled || !scaTask.server || !scaTask.token"
                     placeholder="请选择或搜索项目"
-                    @change="handleProjectChange"
+                    @select="handleProjectChange"
                     @clear="resetProjectData"
-                    @toggle="handleProjectToggle"
-                >
-                    <bk-option 
-                        v-for="project in projectList" 
-                        :key="project.id" 
-                        :id="project.id" 
-                        :name="project.name"
-                    >
-                    </bk-option>
-                </bk-select>
+                    @blur="handleBlur('projectName')"
+                />
                 <div class="error-message" v-if="fieldErrors.projectName.show">
                     {{ fieldErrors.projectName.message }}
                 </div>
@@ -113,24 +105,18 @@
             <!-- 应用选择 -->
             <div class="form-group" :class="{ 'has-error': fieldErrors.applicationName.show }">
                 <label class="form-label required">应用</label>
-                <bk-select 
-                    v-model="scaTask.applicationId"
-                    :searchable="true"
-                    :loading="appLoading"
-                    :disabled="atomPropsDisabled || !scaTask.projectId"
+                <sca-search-select
+                    :key="scaTask.projectId"
+                    :value="scaTask.applicationId"
+                    :saved-name="scaTask.applicationName"
+                    :load-page="fetchAppPage"
+                    :disabled="atomPropsDisabled || !scaTask.projectId || !scaTask.server || !scaTask.token"
+                    lookup-saved-label
                     placeholder="请选择或搜索应用"
-                    @change="handleAppChange"
+                    @select="handleAppChange"
                     @clear="resetAppData"
-                    @toggle="handleAppToggle"
-                >
-                    <bk-option 
-                        v-for="app in appList" 
-                        :key="app.id" 
-                        :id="app.id" 
-                        :name="app.label || app.name"
-                    >
-                    </bk-option>
-                </bk-select>
+                    @blur="handleBlur('applicationName')"
+                />
                 <div class="error-message" v-if="fieldErrors.applicationName.show">
                     {{ fieldErrors.applicationName.message }}
                 </div>
@@ -162,12 +148,14 @@
     // 需引用atomMixin
     import { atomMixin } from 'bkci-atom-components'
     import { mockAjax } from '@/utils/mock'
+    import ScaSearchSelect from './components/ScaSearchSelect.vue'
 
     // 插件使用文档地址由 webpack DefinePlugin 在编译时注入（环境变量 WIKI_URL），未配置则为空
     const wikiUrl = typeof WIKI_URL === 'string' ? WIKI_URL : ''
 
     export default {
         name: 'atom',
+        components: { ScaSearchSelect },
         mixins: [atomMixin, require('./utils/configuration-sync')('scaTask')],
         props: {
             atomPropsContainerInfo: {
@@ -216,12 +204,7 @@
                 testResult: { show: false, type: '', message: '' },
                 saveStatus: { show: false, message: '' },
                 successTimer: null,
-                projectList: [],
-                projectLoading: false,
-                projectSearchKeyword: '',
-                appList: [],
-                appLoading: false,
-                appSearchKeyword: ''
+                connectionRevision: 0
             }
         },
         computed: {
@@ -264,32 +247,12 @@
                 return server
             },
 
-            // 封装一：初始化逻辑
             initScaTask() {
-                console.log('%c[初始化] 开始初始化 scaTask', 'color: #ff9800; font-weight: bold;')
-                console.log('[初始化] atomValue 原始数据:', JSON.parse(JSON.stringify(this.atomValue)))
-                
-                if (this.atomValue) {
-                    // 深拷贝平台数据到本地副本
-                    const platformData = JSON.parse(JSON.stringify(this.atomValue))
-                    Object.keys(this.scaTask).forEach(key => {
-                        this.scaTask[key] = platformData[key] || ''
-                    })
-                    
-                    console.log('[初始化] 拷贝后的 scaTask:', JSON.parse(JSON.stringify(this.scaTask)))
-
-                    // 初始化回显列表
-                    if (this.scaTask.server && this.scaTask.token) {
-                        console.log('[初始化] 准备获取项目列表...')
-                        this.fetchProjectList()
-                        if (this.scaTask.projectId) {
-                            console.log('[初始化] 准备获取应用列表...')
-                            this.fetchAppList()
-                        }
-                    }
-                }
-                
-                console.log('%c[初始化] 完成', 'color: #ff9800; font-weight: bold;')
+                if (!this.atomValue) return
+                const platformData = JSON.parse(JSON.stringify(this.atomValue))
+                Object.keys(this.scaTask).forEach(key => {
+                    this.scaTask[key] = platformData[key] || ''
+                })
             },
 
             // 封装二：统一字段更新入口（替代 watch）
@@ -298,8 +261,9 @@
                 
                 // 显式联动逻辑
                 if (field === 'server' || field === 'token') {
+                    this.connectionRevision++
                     this.clearTestResult()
-                    this.resetProjectData() 
+                    this.resetProjectData()
                 } else if (field === 'projectId') {
                     this.resetAppData()
                 }
@@ -322,7 +286,6 @@
                 console.trace('[重置] 调用堆栈')
                 this.scaTask.projectId = ''
                 this.scaTask.projectName = ''
-                this.projectList = []
                 this.resetAppData()
             },
             
@@ -332,7 +295,6 @@
                 console.trace('[重置] 调用堆栈')
                 this.scaTask.applicationId = ''
                 this.scaTask.applicationName = ''
-                this.appList = []
             },
             
             // 验证单个字段
@@ -473,206 +435,56 @@
                 }
             },
             
-            // 获取项目列表
-            async fetchProjectList(keyword = '') {
-                console.log('%c[获取项目] fetchProjectList() 开始', 'color: #2196f3; font-weight: bold;')
-                console.log('[获取项目] 当前 scaTask.projectId=', this.scaTask.projectId)
-                console.log('[获取项目] 当前 scaTask.applicationId=', this.scaTask.applicationId)
-                
-                const isServerValid = this.validateField('server')
-                const isTokenValid = this.validateField('token')
-                if (!isServerValid || !isTokenValid) {
-                    console.warn('[获取项目] 校验失败，退出')
-                    return
+            async fetchListPage(endpoint, pageNum, filters, toOption) {
+                const server = this.normalizeServerUrl(this.scaTask.server)
+                const token = (this.scaTask.token || '').trim()
+                if (!server || !token) throw new Error('请先配置 SCA 连接')
+                const pageSize = 20
+                const response = await this.ajax({
+                    url: `${server}/sca/api-v1/${endpoint}`,
+                    method: 'POST',
+                    headers: { OpenApiUserToken: token, 'Content-Type': 'application/json' },
+                    data: { ...filters, pageNum, pageSize }
+                })
+                const data = response && response.data
+                if (!response || response.code !== 0 || !data || !Array.isArray(data.records)) {
+                    throw new Error((response && response.message) || '列表请求失败')
                 }
-                
-                this.projectLoading = true
-                try {
-                    const rawServer = this.scaTask.server
-                    const server = this.normalizeServerUrl(rawServer)
-                    if (!server) return
-                    const url = `${server}/sca/api-v1/project/list`
-
-                    console.warn('[SCA][fetchProjectList] rawServer=', rawServer)
-                    console.warn('[SCA][fetchProjectList] normalizedServer=', server)
-                    console.warn('[SCA][fetchProjectList] url=', url)
-                    
-                    const requestData = {
-                        pageNum: 1,
-                        pageSize: 20
-                    }
-                    if (keyword) {
-                        requestData.nameOrDescription = keyword
-                    }
-                    
-                    const response = await this.ajax({
-                        url: url,
-                        method: 'POST',
-                        headers: { 
-                            'OpenApiUserToken': this.scaTask.token.trim(),
-                            'Content-Type': 'application/json'
-                        },
-                        data: requestData
-                    })
-                    
-                    console.log('[获取项目] 完整响应:', response)
-                    console.log('[获取项目] response.code=', response && response.code)
-                    console.log('[获取项目] response.data=', response && response.data)
-                    console.log('[获取项目] response.data.records=', response && response.data && response.data.records)
-                    
-                    if (response && response.code === 0 && response.data && response.data.records) {
-                        this.projectList = response.data.records.map(item => ({
-                            id: item.id,
-                            name: item.name
-                        }))
-                        console.log('[获取项目] 映射后的 projectList:', this.projectList)
-                        console.log('[获取项目] 成功获取项目列表，数量:', this.projectList.length)
-                        console.log('[获取项目] 完成后 scaTask.projectId=', this.scaTask.projectId)
-                        console.log('[获取项目] 完成后 scaTask.applicationId=', this.scaTask.applicationId)
-                    } else {
-                        console.warn('[获取项目] 响应数据结构不符合预期')
-                    }
-                } catch (error) {
-                    console.error('[获取项目] 失败:', error)
-                } finally {
-                    this.projectLoading = false
-                }
-            },
-            
-            // 获取应用列表
-            async fetchAppList(keyword = '') {
-                console.log('%c[获取应用] fetchAppList() 开始', 'color: #2196f3; font-weight: bold;')
-                console.log('[获取应用] 当前 scaTask.projectId=', this.scaTask.projectId)
-                console.log('[获取应用] 当前 scaTask.applicationId=', this.scaTask.applicationId)
-                
-                const isServerValid = this.validateField('server')
-                const isTokenValid = this.validateField('token')
-                if (!isServerValid || !isTokenValid || !this.scaTask.projectId) {
-                    console.warn('[获取应用] 校验失败或 projectId 为空，退出')
-                    return
-                }
-                
-                this.appLoading = true
-                try {
-                    const rawServer = this.scaTask.server
-                    const server = this.normalizeServerUrl(rawServer)
-                    if (!server) return
-                    const url = `${server}/sca/api-v1/git/list`
-
-                    console.warn('[SCA][fetchAppList] rawServer=', rawServer)
-                    console.warn('[SCA][fetchAppList] normalizedServer=', server)
-                    console.warn('[SCA][fetchAppList] url=', url)
-                    
-                    const requestData = {
-                        pageNum: 1,
-                        pageSize: 20,
-                        projectIdList: [this.scaTask.projectId]
-                    }
-                    if (keyword) {
-                        requestData.words = keyword
-                    }
-                    
-                    const response = await this.ajax({
-                        url: url,
-                        method: 'POST',
-                        headers: { 
-                            'OpenApiUserToken': this.scaTask.token.trim(),
-                            'Content-Type': 'application/json'
-                        },
-                        data: requestData
-                    })
-                    
-                    if (response && response.code === 0 && response.data && response.data.records) {
-                        // git/list 的记录自带 version（分支）。同名应用只有分支不同，
-                        // 下拉里必须把分支显示出来；name 保持纯应用名，回填给隐藏字段时不带分支
-                        this.appList = response.data.records.map(item => ({
-                            id: item.applicationId,
-                            name: item.applicationName,
-                            label: item.version
-                                ? `${item.applicationName}  [${item.version}]`
-                                : item.applicationName
-                        }))
-                        console.log('[获取应用] 成功获取应用列表，数量:', this.appList.length)
-                        console.log('[获取应用] 完成后 scaTask.applicationId=', this.scaTask.applicationId)
-                    }
-                } catch (error) {
-                    console.error('[获取应用] 失败:', error)
-                } finally {
-                    this.appLoading = false
-                }
-            },
-            
-            // 项目选择变化
-            handleProjectChange(projectId) {
-                console.log('%c[事件] handleProjectChange 被触发', 'color: #9c27b0; font-weight: bold;')
-                console.log('[事件] projectId=', projectId)
-                console.log('[事件] projectList.length=', this.projectList.length)
-                
-                const project = this.projectList.find(p => p.id === projectId)
-                if (project) {
-                    console.log('[事件] 找到项目:', project.name)
-                    this.updateTaskField('projectId', project.id)
-                    this.updateTaskField('projectName', project.name)
-                    this.fetchAppList()
-                } else {
-                    // 🔥 修复：只有在列表不为空时才重置（避免初始化时因列表未加载而误清空）
-                    if (this.projectList.length > 0) {
-                        console.warn('[事件] 项目列表不为空但未找到匹配项，重置数据')
-                        this.resetProjectData()
-                    } else {
-                        console.log('[事件] 项目列表为空，跳过重置（可能是初始化中）')
-                    }
-                }
-            },
-            
-            // 应用选择变化
-            handleAppChange(applicationId) {
-                console.log('%c[事件] handleAppChange 被触发', 'color: #9c27b0; font-weight: bold;')
-                console.log('[事件] applicationId=', applicationId)
-                console.log('[事件] appList.length=', this.appList.length)
-                
-                const app = this.appList.find(a => a.id === applicationId)
-                if (app) {
-                    console.log('[事件] 找到应用:', app.name)
-                    this.updateTaskField('applicationId', app.id)
-                    this.updateTaskField('applicationName', app.name)
-                } else {
-                    // 🔥 修复：只有在列表不为空时才重置（避免初始化时因列表未加载而误清空）
-                    if (this.appList.length > 0) {
-                        console.warn('[事件] 应用列表不为空但未找到匹配项，重置数据')
-                        this.resetAppData()
-                    } else {
-                        console.log('[事件] 应用列表为空，跳过重置（可能是初始化中）')
-                    }
-                }
+                const size = Number(data.size) || pageSize
+                let hasMore = data.records.length >= size
+                if (data.pages != null) hasMore = pageNum < Number(data.pages)
+                else if (data.total != null) hasMore = pageNum * size < Number(data.total)
+                return { options: data.records.map(toOption), hasMore: data.records.length > 0 && hasMore }
             },
 
-            handleProjectToggle(isOpen) {
-                if (isOpen && this.projectList.length === 0) this.fetchProjectList()
-                if (!isOpen) {
-                    this.touched.projectName = true
-                    this.validateField('projectName')
-                }
+            fetchProjectPage(keyword, pageNum) {
+                const filters = keyword ? { nameOrDescription: keyword } : {}
+                return this.fetchListPage('project/list', pageNum, filters, project => ({
+                    id: project.id,
+                    name: project.name
+                }))
             },
 
-            handleAppToggle(isOpen) {
-                if (isOpen && this.appList.length === 0 && this.scaTask.projectId) this.fetchAppList()
-                if (!isOpen) {
-                    this.touched.applicationName = true
-                    this.validateField('applicationName')
-                }
+            fetchAppPage(keyword, pageNum) {
+                const projectId = this.scaTask.projectId
+                if (!projectId) return Promise.reject(new Error('请先选择关联项目'))
+                const filters = { projectIdList: [projectId] }
+                if (keyword) filters.words = keyword
+                return this.fetchListPage('git/list', pageNum, filters, app => ({
+                    id: app.applicationId,
+                    name: app.applicationName,
+                    label: app.version ? `${app.applicationName}  [${app.version}]` : app.applicationName
+                }))
             },
-            
-            // 项目搜索
-            handleProjectSearch(keyword) {
-                this.projectSearchKeyword = keyword
-                this.fetchProjectList(keyword)
+
+            handleProjectChange(project) {
+                this.updateTaskField('projectId', project.id)
+                this.updateTaskField('projectName', project.name)
             },
-            
-            // 应用搜索
-            handleAppSearch(keyword) {
-                this.appSearchKeyword = keyword
-                this.fetchAppList(keyword)
+
+            handleAppChange(app) {
+                this.updateTaskField('applicationId', app.id)
+                this.updateTaskField('applicationName', app.name)
             },
 
             // 保存配置
